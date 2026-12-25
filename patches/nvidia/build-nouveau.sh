@@ -19,6 +19,10 @@ case ${5:-} in
         patches+=("$here/gb206-r580.patch")
         version+=-$(sha256sum <"$here/gb206-r580.patch" | cut -c-64)
         ;;
+    gb205-r580)
+        patches+=("$here"/gb20{6,5}-r580.patch)
+        version+=-$(cat "$here"/gb20{6,5}-r580.patch | sha256sum | cut -c-64)
+        ;;
     queued-moves) patches+=("$here/nouveau-moves.patch") ;;
     "") ;;
     *) printf 'unknown Nouveau profile: %s\n' "$5" >&2; exit 2 ;;

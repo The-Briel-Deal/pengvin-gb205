@@ -10,7 +10,9 @@ use pengvin_gpu::vk::cuda::{Architecture, chip_of_device};
 
 use super::driver::{Gpu, NVIDIA};
 use crate::setup::firmware::{self, Firmware};
-use crate::setup::nouveau::{Module as Built, NEWER_FIRMWARE_PROFILE, TRUSTED, newer_firmware_version, running, version};
+use crate::setup::nouveau::{
+    GB205_PROFILE, Module as Built, NEWER_FIRMWARE_PROFILE, TRUSTED, gb205_version, newer_firmware_version, running, version,
+};
 use crate::setup::tool;
 
 /// The kernel side of an NVIDIA card, as NVK sees it.
@@ -64,9 +66,15 @@ pub fn of(gpu: &Gpu) -> Module {
 pub fn current() -> bool {
     let loaded = std::fs::read_to_string("/sys/module/nouveau/version").unwrap_or_default();
     let loaded = loaded.trim();
-    // A profile of `build-nouveau.sh` follows the version after a dash. The one for the newer firmware has to match too.
+    // A profile of `build-nouveau.sh` follows the version after a dash. Those for the newer firmware have to match too.
     let (patches, profile) = loaded.split_once('-').unwrap_or((loaded, ""));
-    if profile.starts_with(NEWER_FIRMWARE_PROFILE) { loaded == newer_firmware_version() } else { patches == version() }
+    if profile.starts_with(NEWER_FIRMWARE_PROFILE) {
+        loaded == newer_firmware_version()
+    } else if profile.starts_with(GB205_PROFILE) {
+        loaded == gb205_version()
+    } else {
+        patches == version()
+    }
 }
 
 fn module(sysfs: &Path, dev: &Path) -> Module {

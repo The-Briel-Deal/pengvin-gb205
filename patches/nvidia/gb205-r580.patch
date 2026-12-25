@@ -1,0 +1,92 @@
+diff --git a/drivers/gpu/drm/nouveau/include/nvkm/core/device.h b/drivers/gpu/drm/nouveau/include/nvkm/core/device.h
+index 3a80893..71cd1ec 100644
+--- a/drivers/gpu/drm/nouveau/include/nvkm/core/device.h
++++ b/drivers/gpu/drm/nouveau/include/nvkm/core/device.h
+@@ -121,11 +121,11 @@ struct nvkm_device_chip {
+ 
+ struct nvkm_device *nvkm_device_find(u64 name);
+ 
+-/* GB206 and GB207 run the 580.196.11 firmware. */
++/* GB205, GB206 and GB207 run the 580.196.11 firmware. */
+ static inline bool
+ nvkm_device_r580(struct nvkm_device *device)
+ {
+-	return device->chipset == 0x1b6 || device->chipset == 0x1b7;
++	return device->chipset >= 0x1b5 && device->chipset <= 0x1b7;
+ }
+ 
+ /* privileged register interface accessor macros */
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
+index f60c05c..0a7305b 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
+@@ -25,8 +25,8 @@ gb202_gsps[] = {
+ 	{}
+ };
+ 
+-static const struct nvkm_gsp_fwif gb206_gsps[] = {
+-	{ 0, gh100_gsp_load, &gb202_gsp, &r570_rm_gb20x, "580.196.11" },
++static const struct nvkm_gsp_fwif r580_gsps[] = {
++	{ 0, gh100_gsp_load, &gb202_gsp, &r580_rm_gb20x, "580.196.11" },
+ 	{}
+ };
+ 
+@@ -34,12 +34,12 @@ int
+ gb202_gsp_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
+ 	      struct nvkm_gsp **pgsp)
+ {
+-	return nvkm_gsp_new_(nvkm_device_r580(device) ? gb206_gsps : gb202_gsps,
++	return nvkm_gsp_new_(nvkm_device_r580(device) ? r580_gsps : gb202_gsps,
+ 			     device, type, inst, pgsp);
+ }
+ 
+ NVKM_GSP_FIRMWARE_FMC(gb202, 570.144);
+ NVKM_GSP_FIRMWARE_FMC(gb203, 570.144);
+-NVKM_GSP_FIRMWARE_FMC(gb205, 570.144);
++NVKM_GSP_FIRMWARE_FMC(gb205, 580.196.11);
+ NVKM_GSP_FIRMWARE_FMC(gb206, 580.196.11);
+ NVKM_GSP_FIRMWARE_FMC(gb207, 580.196.11);
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
+index e164716..b7d6a21 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
+@@ -49,6 +49,17 @@ r570_wpr_libos3_gb20x = {
+ 	.offset_set_by_acr = true,
+ };
+ 
++/* 580.196.11 needs a larger heap outside WPR2, and more memory for the PMU, than 570.144. */
++static const struct nvkm_rm_wpr
++r580_wpr_libos3_gb20x = {
++	.os_carveout_size = GSP_FW_HEAP_PARAM_OS_SIZE_LIBOS3_BAREMETAL,
++	.base_size = GSP_FW_HEAP_PARAM_BASE_RM_SIZE_GH100,
++	.heap_size_min = GSP_FW_HEAP_SIZE_OVERRIDE_LIBOS3_BAREMETAL_MIN_MB,
++	.heap_size_non_wpr = 0x230000,
++	.rsvd_size_pmu = ALIGN(0x0900000 + 0x1000000 + 0x0001000, 0x20000),
++	.offset_set_by_acr = true,
++};
++
+ static const struct nvkm_rm_api
+ r570_api = {
+ 	.gsp = &r570_gsp,
+@@ -98,3 +109,9 @@ r570_rm_gb20x = {
+ 	.wpr = &r570_wpr_libos3_gb20x,
+ 	.api = &r570_api,
+ };
++
++const struct nvkm_rm_impl
++r580_rm_gb20x = {
++	.wpr = &r580_wpr_libos3_gb20x,
++	.api = &r570_api,
++};
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
+index 56e2a0a..b76c64e 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
+@@ -204,6 +204,7 @@ extern const struct nvkm_rm_impl r570_rm_ga102;
+ extern const struct nvkm_rm_impl r570_rm_gh100;
+ extern const struct nvkm_rm_impl r570_rm_gb10x;
+ extern const struct nvkm_rm_impl r570_rm_gb20x;
++extern const struct nvkm_rm_impl r580_rm_gb20x;
+ extern const struct nvkm_rm_api_gsp r570_gsp;
+ extern const struct nvkm_rm_api_client r570_client;
+ extern const struct nvkm_rm_api_fbsr r570_fbsr;
