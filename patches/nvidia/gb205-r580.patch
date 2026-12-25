@@ -1,0 +1,236 @@
+diff --git a/drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h b/drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h
+index 5d7f86d..d83622e 100644
+--- a/drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h
++++ b/drivers/gpu/drm/nouveau/include/nvkm/subdev/gsp.h
+@@ -538,6 +538,13 @@ int nvkm_gsp_intr_nonstall(struct nvkm_gsp *, enum nvkm_subdev_type, int);
+ 
+ int nvkm_gsp_gcx_ready(struct nvkm_gsp *gsp);
+ 
++/* The chips that run GSP-RM 580.196.11, whose messages differ from 570.144. */
++static inline bool
++nvkm_gsp_r580(const struct nvkm_device *device)
++{
++	return device->chipset == 0x1b5 || device->chipset == 0x1b6;
++}
++
+ int gv100_gsp_new(struct nvkm_device *, enum nvkm_subdev_type, int, struct nvkm_gsp **);
+ int tu102_gsp_new(struct nvkm_device *, enum nvkm_subdev_type, int, struct nvkm_gsp **);
+ int tu116_gsp_new(struct nvkm_device *, enum nvkm_subdev_type, int, struct nvkm_gsp **);
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
+index 328c72d..986792e 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/gb202.c
+@@ -25,8 +25,8 @@ gb202_gsps[] = {
+ 	{}
+ };
+ 
+-static const struct nvkm_gsp_fwif gb206_gsps[] = {
+-	{ 0, gh100_gsp_load, &gb202_gsp, &r570_rm_gb20x, "580.196.11" },
++static const struct nvkm_gsp_fwif r580_gsps[] = {
++	{ 0, gh100_gsp_load, &gb202_gsp, &r580_rm_gb20x, "580.196.11" },
+ 	{}
+ };
+ 
+@@ -34,12 +34,12 @@ int
+ gb202_gsp_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst,
+ 	      struct nvkm_gsp **pgsp)
+ {
+-	return nvkm_gsp_new_(device->chipset == 0x1b6 ? gb206_gsps : gb202_gsps,
++	return nvkm_gsp_new_(nvkm_gsp_r580(device) ? r580_gsps : gb202_gsps,
+ 			     device, type, inst, pgsp);
+ }
+ 
+ NVKM_GSP_FIRMWARE_FMC(gb202, 570.144);
+ NVKM_GSP_FIRMWARE_FMC(gb203, 570.144);
+-NVKM_GSP_FIRMWARE_FMC(gb205, 570.144);
++NVKM_GSP_FIRMWARE_FMC(gb205, 580.196.11);
+ NVKM_GSP_FIRMWARE_FMC(gb206, 580.196.11);
+ NVKM_GSP_FIRMWARE_FMC(gb207, 570.144);
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/ctrl.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/ctrl.c
+index f103fc6..1762106 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/ctrl.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/ctrl.c
+@@ -33,7 +33,7 @@ struct r580_ctrl_extra {
+ static size_t
+ ctrl_extra(struct nvkm_gsp_object *object)
+ {
+-	return object->client->gsp->subdev.device->chipset == 0x1b6 ?
++	return nvkm_gsp_r580(object->client->gsp->subdev.device) ?
+ 		sizeof(struct r580_ctrl_extra) : 0;
+ }
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/fifo.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/fifo.c
+index f41f0a1..ff25332 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/fifo.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/fifo.c
+@@ -355,7 +355,7 @@ r535_chan_ramfc_write(struct nvkm_chan *chan, u64 offset, u64 length, u32 devm,
+ 
+ 		ctrl = nvkm_gsp_rm_ctrl_get(&chan->rm.object,
+ 					    NVA06F_CTRL_CMD_GPFIFO_SCHEDULE, sizeof(*ctrl) +
+-					    (fifo->engine.subdev.device->chipset == 0x1b6 ? sizeof(NvBool) : 0));
++					    (nvkm_gsp_r580(fifo->engine.subdev.device) ? sizeof(NvBool) : 0));
+ 		if (WARN_ON(IS_ERR(ctrl)))
+ 			return PTR_ERR(ctrl);
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/gsp.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/gsp.c
+index e190259..1059b91 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/gsp.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/gsp.c
+@@ -137,7 +137,7 @@ r535_gsp_intr_get_table(struct nvkm_gsp *gsp)
+ 		NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_ENTRY table[NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE];
+ 		u64 subtree_mask[NV2080_INTR_CATEGORY_ENUM_COUNT];
+ 	};
+-	const u32 size = gsp->subdev.device->chipset == 0x1b6 ?
++	const u32 size = nvkm_gsp_r580(gsp->subdev.device) ?
+ 		sizeof(struct r580_intr_table) : sizeof(*ctrl);
+ 	const struct nvkm_rm_api *rmapi = gsp->rm->api;
+ 	int ret = 0;
+@@ -167,10 +167,10 @@ r535_gsp_intr_get_table(struct nvkm_gsp *gsp)
+ 			   ctrl->table[i].engineIdx, ctrl->table[i].pmcIntrMask,
+ 			   ctrl->table[i].vectorStall, ctrl->table[i].vectorNonStall);
+ 
+-		if (gsp->subdev.device->chipset == 0x1b6 && ctrl->table[i].engineIdx == 177) {
++		if (nvkm_gsp_r580(gsp->subdev.device) && ctrl->table[i].engineIdx == 177) {
+ 			type = NVKM_ENGINE_DISP;
+ 			inst = 1;
+-		} else if (gsp->subdev.device->chipset == 0x1b6 && ctrl->table[i].engineIdx == 176) {
++		} else if (nvkm_gsp_r580(gsp->subdev.device) && ctrl->table[i].engineIdx == 176) {
+ 			continue;
+ 		} else if (!rmapi->gsp->xlat_mc_engine_idx(ctrl->table[i].engineIdx, &type, &inst)) {
+ 			continue;
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/vmm.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/vmm.c
+index 6c70b57..8bfc289 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/vmm.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r535/vmm.c
+@@ -57,7 +57,7 @@ r535_mmu_vaspace_new(struct nvkm_vmm *vmm, u32 handle, bool external)
+ 		u32 pasid;
+ 	};
+ 	NV_VASPACE_ALLOCATION_PARAMETERS *args;
+-	const u32 size = vmm->mmu->subdev.device->chipset == 0x1b6 ?
++	const u32 size = nvkm_gsp_r580(vmm->mmu->subdev.device) ?
+ 		sizeof(struct r580_vaspace) : sizeof(*args);
+ 	int ret;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/ce.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/ce.c
+index 0f27950..444ad47 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/ce.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/ce.c
+@@ -38,7 +38,7 @@ r570_ce_split(struct nvkm_gsp *gsp, NV2080_CTRL_CE_UPDATE_PCE_LCE_MAPPINGS_V2_PA
+ {
+ 	struct nvkm_gsp_object *subdevice = &gsp->internal.device.subdevice;
+ 	NV2080_CTRL_INTERNAL_CE_GET_PCE_CONFIG_FOR_LCE_TYPE_PARAMS *ctrl;
+-	const bool r580 = gsp->subdev.device->chipset == 0x1b6;
++	const bool r580 = nvkm_gsp_r580(gsp->subdev.device);
+ 	const u32 size = sizeof(*ctrl) + (r580 ? sizeof(NvU32) : 0);
+ 	unsigned long pces, lces;
+ 	u32 shared = 0;
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/disp.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/disp.c
+index 5b130e7..2c23cda 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/disp.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/disp.c
+@@ -183,7 +183,7 @@ r570_dp_get_caps(struct nvkm_disp *disp, int *plink_bw, bool *pmst, bool *pwm)
+ {
+ 	NV0073_CTRL_CMD_DP_GET_CAPS_PARAMS *ctrl;
+ 	struct r580_dp_caps *caps;
+-	const bool r580 = disp->engine.subdev.device->chipset == 0x1b6;
++	const bool r580 = nvkm_gsp_r580(disp->engine.subdev.device);
+ 	const u32 size = r580 ? sizeof(struct r580_dp_caps) : sizeof(*ctrl);
+ 	int ret;
+ 
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/gsp.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/gsp.c
+index 358ed5d..2c9e66e 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/gsp.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/gsp.c
+@@ -128,7 +128,7 @@ r570_gsp_get_static_info(struct nvkm_gsp *gsp)
+ 	u32 tpc_mask;
+ 	int ret;
+ 
+-	if (gsp->subdev.device->chipset == 0x1b6)
++	if (nvkm_gsp_r580(gsp->subdev.device))
+ 		rpc = r580_static_info_read(gsp);
+ 	else
+ 		rpc = nvkm_gsp_rpc_rd(gsp, NV_VGPU_MSG_FUNCTION_GET_GSP_STATIC_INFO, sizeof(*rpc));
+@@ -219,7 +219,7 @@ r570_gsp_set_system_info(struct nvkm_gsp *gsp)
+ 		NvBool bWindowChannelAlwaysMapped;
+ 	} *extended;
+ 	GspSystemInfo *info;
+-	const bool gb206 = device->chipset == 0x1b6;
++	const bool r580 = nvkm_gsp_r580(device);
+ 
+ 	static_assert(sizeof(*info) == 928);
+ 	static_assert(sizeof(*extended) == 936);
+@@ -228,7 +228,7 @@ r570_gsp_set_system_info(struct nvkm_gsp *gsp)
+ 		return -ENOSYS;
+ 
+ 	info = nvkm_gsp_rpc_get(gsp, NV_VGPU_MSG_FUNCTION_GSP_SET_SYSTEM_INFO,
+-				gb206 ? sizeof(*extended) : sizeof(*info));
++				r580 ? sizeof(*extended) : sizeof(*info));
+ 	if (IS_ERR(info))
+ 		return PTR_ERR(info);
+ 
+@@ -245,7 +245,7 @@ r570_gsp_set_system_info(struct nvkm_gsp *gsp)
+ 	r570_gsp_acpi_info(gsp, &info->acpiMethodData);
+ 	info->bIsPrimary = video_is_primary_device(device->dev);
+ 	info->bPreserveVideoMemoryAllocations = false;
+-	if (gb206) {
++	if (r580) {
+ 		extended = (void *)info;
+ 		info->hostPageSize = PAGE_SIZE;
+ 		extended->bIsCmcBasedHws = false;
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/perf.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/perf.c
+index becd708..8685479 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/perf.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/perf.c
+@@ -55,7 +55,7 @@ struct r580_init_user_shared_data {
+ static bool
+ r570_perf_r580(struct nvkm_gsp *gsp)
+ {
+-	return gsp->subdev.device->chipset == 0x1b6;
++	return nvkm_gsp_r580(gsp->subdev.device);
+ }
+ 
+ static const struct r570_perf_layout *
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
+index e164716..b7d6a21 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/r570/rm.c
+@@ -49,6 +49,17 @@ r570_wpr_libos3_gb20x = {
+ 	.offset_set_by_acr = true,
+ };
+ 
++/* 580.196.11 needs a larger heap outside WPR2, and more memory for the PMU, than 570.144. */
++static const struct nvkm_rm_wpr
++r580_wpr_libos3_gb20x = {
++	.os_carveout_size = GSP_FW_HEAP_PARAM_OS_SIZE_LIBOS3_BAREMETAL,
++	.base_size = GSP_FW_HEAP_PARAM_BASE_RM_SIZE_GH100,
++	.heap_size_min = GSP_FW_HEAP_SIZE_OVERRIDE_LIBOS3_BAREMETAL_MIN_MB,
++	.heap_size_non_wpr = 0x230000,
++	.rsvd_size_pmu = ALIGN(0x0900000 + 0x1000000 + 0x0001000, 0x20000),
++	.offset_set_by_acr = true,
++};
++
+ static const struct nvkm_rm_api
+ r570_api = {
+ 	.gsp = &r570_gsp,
+@@ -98,3 +109,9 @@ r570_rm_gb20x = {
+ 	.wpr = &r570_wpr_libos3_gb20x,
+ 	.api = &r570_api,
+ };
++
++const struct nvkm_rm_impl
++r580_rm_gb20x = {
++	.wpr = &r580_wpr_libos3_gb20x,
++	.api = &r570_api,
++};
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
+index a713192..46507e2 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/gsp/rm/rm.h
+@@ -203,6 +203,7 @@ extern const struct nvkm_rm_impl r570_rm_ga102;
+ extern const struct nvkm_rm_impl r570_rm_gh100;
+ extern const struct nvkm_rm_impl r570_rm_gb10x;
+ extern const struct nvkm_rm_impl r570_rm_gb20x;
++extern const struct nvkm_rm_impl r580_rm_gb20x;
+ extern const struct nvkm_rm_api_gsp r570_gsp;
+ extern const struct nvkm_rm_api_client r570_client;
+ extern const struct nvkm_rm_api_fbsr r570_fbsr;

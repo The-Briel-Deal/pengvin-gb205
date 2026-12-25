@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use pengvin_core::config::en;
+use pengvin_core::gpu::{self, Gpu, NVIDIA};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
@@ -46,6 +47,9 @@ const FILES: [(&str, &[u8]); 25] = patches![
     "nouveau-falcon-dma.patch",
     "nouveau-explicit-flips.patch",
 ];
+/// What the GB205 profile applies on top of `FILES`.
+const GB205_FILES: [(&str, &[u8]); 2] = patches!["gb206-r580.patch", "gb205-r580.patch"];
+const GB205_FIRMWARE: [&str; 3] = ["bootloader-580.196.11.bin", "fmc-580.196.11.bin", "gsp-580.196.11.bin"];
 const NEEDED: [&str; 2] = ["drivers/gpu/drm/nouveau", "include/uapi/drm/nouveau_drm.h"];
 
 pub const TRUSTED: &str = "/var/lib/pengvin/nouveau";
@@ -107,14 +111,67 @@ pub fn downloads() -> Vec<Download> {
     Source::of(&running()).map(Source::download).into_iter().collect()
 }
 
+/// Which cards the module is built for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    Standard,
+    /// GB205 only starts on GSP firmware 580.196.11, which the standard module does not ask for.
+    Gb205,
+}
+
+impl Profile {
+    fn of(gpus: &[Gpu]) -> Self {
+        let gb205 = |gpu: &Gpu| gpu.vendor == NVIDIA && gpu.device_id().is_some_and(|id| (0x2f00..=0x2f7f).contains(&id));
+        if gpus.iter().any(gb205) { Self::Gb205 } else { Self::Standard }
+    }
+
+    /// The profile as `build-nouveau.sh` names it.
+    fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Standard => None,
+            Self::Gb205 => Some("gb205-r580"),
+        }
+    }
+
+    fn files(self) -> impl Iterator<Item = (&'static str, &'static [u8])> {
+        let own: &'static [(&str, &[u8])] = match self {
+            Self::Standard => &[],
+            Self::Gb205 => &GB205_FILES,
+        };
+        FILES.into_iter().chain(own.iter().copied())
+    }
+
+    /// What a built module is made of: a change to any of this profile's files builds it again.
+    fn stamp(self) -> String {
+        let version = version_of(self.files());
+        self.name().map_or_else(|| version.clone(), |name| format!("{version}-{name}"))
+    }
+
+    /// The firmware this profile needs that is in none of the folders the kernel looks in.
+    fn missing_firmware(self, host: &Path, kernel: &str) -> Vec<&'static str> {
+        let root = host.join("lib/firmware");
+        let folders = [root.join("updates").join(kernel), root.join("updates"), root.join(kernel), root];
+        let found = |name: &str| {
+            folders.iter().any(|folder| {
+                ["", ".zst", ".xz"].iter().any(|packed| folder.join("nvidia/gb205/gsp").join(format!("{name}{packed}")).is_file())
+            })
+        };
+        match self {
+            Self::Standard => Vec::new(),
+            Self::Gb205 => GB205_FIRMWARE.into_iter().filter(|name| !found(name)).collect(),
+        }
+    }
+}
+
 pub struct Module {
     root: PathBuf,
     kernel: String,
+    profile: Profile,
 }
 
 impl Module {
     pub fn of(settings: &Settings) -> Self {
-        Self { root: root(settings), kernel: running() }
+        Self { root: root(settings), kernel: running(), profile: Profile::of(&gpu::gpus()) }
     }
 
     fn folder(&self) -> PathBuf {
@@ -125,8 +182,13 @@ impl Module {
         self.folder().join("patches")
     }
 
+    /// The profile `build-nouveau.sh` builds this module with.
+    pub fn profile(&self) -> Option<&'static str> {
+        self.profile.name()
+    }
+
     pub fn trusted(&self) -> String {
-        format!("{TRUSTED}/{}-{}.ko", self.kernel, version())
+        format!("{TRUSTED}/{}-{}.ko", self.kernel, self.profile.stamp())
     }
 
     pub fn sources(&self) -> Result<Vec<u8>, String> {
@@ -139,7 +201,7 @@ impl Module {
             return Err(en("The kernel’s source on this PC was changed. Set up the preview again.").into());
         }
         let mut archive = tar::Builder::new(Vec::new());
-        let patches = FILES.iter().map(|(name, content)| (format!("patches/{name}"), *content));
+        let patches = self.profile.files().map(|(name, content)| (format!("patches/{name}"), content));
         let linux = files.iter().map(|(name, content)| (format!("linux/{name}"), content.as_slice()));
         for (name, content) in patches.chain(linux) {
             let mut header = tar::Header::new_gnu();
@@ -155,7 +217,7 @@ impl Module {
     }
 
     pub fn current(&self) -> bool {
-        std::fs::read_to_string(self.stamp()).is_ok_and(|stamp| stamp == version())
+        std::fs::read_to_string(self.stamp()).is_ok_and(|stamp| stamp == self.profile.stamp())
     }
 
     /// Whether the module was set up by another PengVIn, of other patches.
@@ -194,6 +256,13 @@ impl Module {
         };
         tool::require("nouveau", &HERE)?;
         tool::require_for_root("nouveau", &needs(&config))?;
+        let missing = self.profile.missing_firmware(&tool::host(), &self.kernel);
+        if !missing.is_empty() {
+            return Err(Failure::Requirement(format!(
+                "This card needs NVIDIA's GSP firmware 580.196.11. Put {} in /usr/lib/firmware/updates/nvidia/gb205/gsp, then try again.",
+                missing.join(", ")
+            )));
+        }
         std::fs::create_dir_all(&self.root).at(self.root.display())?;
         self.forget_old_kernels();
         let temp = tempfile::tempdir_in(&self.root).at(self.root.display())?;
@@ -201,7 +270,7 @@ impl Module {
         let folder = self.folder();
         super::remove_path(&folder)?;
         std::fs::create_dir_all(&folder).at(folder.display())?;
-        std::fs::write(self.stamp(), version()).at(self.stamp().display())
+        std::fs::write(self.stamp(), self.profile.stamp()).at(self.stamp().display())
     }
 
     /// The part of the kernel's source the module is made from: the archive is large, so only that is kept.
@@ -235,9 +304,13 @@ impl Module {
     }
 }
 
-/// The version `build-nouveau.sh` gives a module made of these files.
+/// The version `build-nouveau.sh` gives a module made of these files, before the name of its profile.
 pub fn version() -> String {
-    let patches = FILES.iter().filter(|(name, _)| *name != "build-nouveau.sh");
+    version_of(FILES)
+}
+
+fn version_of(files: impl IntoIterator<Item = (&'static str, &'static [u8])>) -> String {
+    let patches = files.into_iter().filter(|(name, _)| *name != "build-nouveau.sh");
     let mut sums: Vec<_> = patches.map(|(_, content)| tool::sha256(content) + "\n").collect();
     sums.sort_unstable();
     tool::sha256(sums.concat().as_bytes())
@@ -285,4 +358,41 @@ fn needs(config: &str) -> Vec<Need> {
         needs.extend([tool("gcc", "gcc", "gcc", "gcc"), tool("strip", "binutils", "binutils", "binutils")]);
     }
     needs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(vendor: u32, device: &str) -> Gpu {
+        Gpu { sysfs: PathBuf::new(), vendor, device: device.into(), revision: String::new(), boot: false, memory: 0 }
+    }
+
+    #[test]
+    fn only_a_gb205_card_takes_the_gb205_patches() {
+        let intel = card(gpu::INTEL, "0x7d67");
+        assert_eq!(Profile::of(&[intel.clone(), card(NVIDIA, "0x2f58")]), Profile::Gb205);
+        assert_eq!(Profile::of(&[card(NVIDIA, "0x2f04")]), Profile::Gb205);
+        for other in ["0x2d04", "0x2c05", "0x2704", "0x2e12"] {
+            assert_eq!(Profile::of(&[intel.clone(), card(NVIDIA, other)]), Profile::Standard, "{other}");
+        }
+        assert_eq!(Profile::of(&[card(gpu::AMD, "0x2f58")]), Profile::Standard);
+        assert_eq!(Profile::Standard.files().count(), FILES.len());
+        assert_eq!(Profile::Standard.stamp(), version());
+        assert!(Profile::Gb205.stamp().ends_with("-gb205-r580"));
+        assert!(!Profile::Gb205.stamp().starts_with(&version()), "the stamp follows the GB205 patches too");
+    }
+
+    #[test]
+    fn gb205_firmware_is_found_where_the_kernel_looks() {
+        let host = tempfile::tempdir().unwrap();
+        assert_eq!(Profile::Gb205.missing_firmware(host.path(), "7.3.10"), GB205_FIRMWARE);
+        assert!(Profile::Standard.missing_firmware(host.path(), "7.3.10").is_empty());
+        for (folder, name) in [("updates", "bootloader-580.196.11.bin"), ("", "fmc-580.196.11.bin.zst")] {
+            let folder = host.path().join("lib/firmware").join(folder).join("nvidia/gb205/gsp");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name), b"").unwrap();
+        }
+        assert_eq!(Profile::Gb205.missing_firmware(host.path(), "7.3.10"), ["gsp-580.196.11.bin"]);
+    }
 }

@@ -254,8 +254,9 @@ place() {{ cp "$module" {LOADED} && sign "$key"; }}
     )
 }
 
-fn build(module: &str, signed: bool) -> String {
+fn build(module: &str, profile: Option<&str>, signed: bool) -> String {
     let module = quoted(module);
+    let profile = profile.map(|name| format!(" {name}")).unwrap_or_default();
     let place = if signed { pick_key() } else { format!("place() {{ cp \"$module\" {LOADED}; }}\n") };
     let unbuilt = quoted(UNBUILT);
     let root_path = tool::ROOT_PATH;
@@ -271,7 +272,7 @@ refuse() {{ rm -rf {LOADED} ${{work:+"$work"}}; echo "$1" >&2; exit 1; }}
     mkdir -p {TRUSTED} && work=$(mktemp -d) || refuse {unbuilt}
     {{
         tar -xf - --no-same-owner -C "$work" &&
-            bash "$work/patches/build-nouveau.sh" "$work/linux" "$work/nouveau.ko" "$build" "$(nproc)" </dev/null &&
+            bash "$work/patches/build-nouveau.sh" "$work/linux" "$work/nouveau.ko" "$build" "$(nproc)"{profile} </dev/null &&
             rm -f {TRUSTED}/*.ko && cp "$work/nouveau.ko" "$module.new" && mv "$module.new" "$module"
     }} > {TRUSTED}/build.log 2>&1 || refuse {unbuilt}
     rm -rf "$work"
@@ -800,7 +801,7 @@ fn prepare(to: Driver, module: Option<&Path>, built: Option<&Built>) -> Result<P
         .status()
         .is_ok_and(|status| status.success());
     let build = match built {
-        Some(built) => Some((build(&built.trusted(), machine.signed_only), built.sources()?)),
+        Some(built) => Some((build(&built.trusted(), built.profile(), machine.signed_only), built.sources()?)),
         None => None,
     };
     let module = if build.is_some() { Some(Path::new(LOADED)) } else { module.as_deref() };

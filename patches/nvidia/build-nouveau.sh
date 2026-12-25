@@ -16,6 +16,7 @@ case ${5:-} in
         patches+=("$here/ad103-hdmi.patch")
         ;;
     gb206-r580) patches+=("$here/gb206-r580.patch") ;;
+    gb205-r580) patches+=("$here"/gb20{6,5}-r580.patch) ;;
     queued-moves) patches+=("$here/nouveau-moves.patch") ;;
     "") ;;
     *) printf 'unknown Nouveau profile: %s\n' "$5" >&2; exit 2 ;;
