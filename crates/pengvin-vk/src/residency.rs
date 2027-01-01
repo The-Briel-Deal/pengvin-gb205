@@ -10,6 +10,22 @@ const GIB: u64 = 1 << 30;
 pengvin_core::switch!(SLIM_RESERVE = "dev.gpu.slim_reserve", Nvk, Live,
     "Keeps a twelfth of an 8 or 12 GB card's memory free instead of an eighth, so more of the title's geometry leaves RAM.");
 
+pengvin_core::switch!(pub(crate) SHARED_POOL = "dev.gpu.shared_pool", Always, Live,
+    "On AMD integrated graphics, counts the carve-out and the RAM the card may use as one pool and moves no pages between them. Off, a full carve-out counts as a full card.");
+
+/// Whether the card's own memory and the kernel's RAM side for it are the same RAM, counted as one pool.
+pub(crate) fn pools_ram(ctx: &crate::vk::VkContext) -> bool {
+    SHARED_POOL.on()
+        && ctx.driver_id == crate::vk::ffi::VK_DRIVER_ID_MESA_RADV
+        && ctx.properties.device_type == ash::vk::PhysicalDeviceType::INTEGRATED_GPU
+}
+
+/// RAM left to the rest of the system before the pool counts as empty.
+const HOST_KEEPS: u64 = 512 * MIB;
+/// The pool is short below this, and so is the GTT alone below half of it: memory that can only live there
+/// fails at its cap, whatever the carve-out has free.
+const POOL_FLOOR: u64 = GIB;
+
 static LENT: AtomicU64 = AtomicU64::new(0);
 
 pub fn lend(bytes: u64) {
@@ -68,6 +84,26 @@ fn plain_reserve(total: u64) -> u64 {
 }
 
 impl BudgetSample {
+    /// This sample for a card that shares the machine's RAM, `available` of it free. The kernel counts a buffer
+    /// that may live on either side as evicted while it is in the GTT; here that is a normal place for it.
+    pub(crate) fn pooled(self, available: u64) -> Self {
+        Self { evicted_vram: 0, shared_room: Some(available.saturating_sub(HOST_KEEPS)), ..self }
+    }
+
+    fn gtt_free(self) -> u64 {
+        self.gtt_total.saturating_sub(self.gtt_used)
+    }
+
+    /// The memory the card can use: its own, and the GTT too where both are the machine's RAM.
+    fn card_total(self) -> u64 {
+        if self.shared_room.is_some() { self.vram_total.saturating_add(self.gtt_total) } else { self.vram_total }
+    }
+
+    fn card_left(self) -> u64 {
+        let own = self.vram_total.saturating_sub(self.vram_used);
+        own.saturating_add(self.shared_room.map_or(0, |room| room.min(self.gtt_free())))
+    }
+
     pub fn card_free(self, heap_free: u64) -> u64 {
         self.card_unused(heap_free).saturating_add(lent())
     }
@@ -76,12 +112,12 @@ impl BudgetSample {
         if self.vram_total == 0 {
             heap_free
         } else {
-            heap_free.min(self.vram_total.saturating_sub(self.vram_used))
+            heap_free.min(self.card_left())
         }
     }
 
     pub fn vram_low(self) -> bool {
-        self.card_free(u64::MAX) < reserve(self.vram_total)
+        self.card_free(u64::MAX) < reserve(self.card_total())
     }
 
     pub fn ram_side_room(self) -> i64 {
@@ -100,6 +136,10 @@ impl BudgetSample {
     }
 
     pub fn gtt_deficit(self) -> u64 {
+        if self.shared_room.is_some() {
+            return POOL_FLOOR.saturating_sub(self.card_left())
+                .max((POOL_FLOOR / 2).saturating_sub(self.gtt_free()));
+        }
         match self.gtt_total {
             0 => 0,
             total if total <= 16 * GIB => (4 * GIB).saturating_sub(total.saturating_sub(self.gtt_used))
@@ -111,6 +151,11 @@ impl BudgetSample {
 
     pub fn gtt_ease(self) -> u64 {
         const CLEAR: u64 = 512 * MIB;
+        if self.shared_room.is_some() {
+            return self.card_left().saturating_sub(POOL_FLOOR)
+                .min(self.gtt_free().saturating_sub(POOL_FLOOR / 2))
+                .saturating_sub(CLEAR);
+        }
         let most = match self.gtt_total {
             0 => return u64::MAX,
             total if total <= 16 * GIB => total.saturating_sub(4 * GIB),
@@ -211,7 +256,7 @@ impl ImageBudget {
     }
 
     fn target(&self, sample: BudgetSample, resident: u64) -> u64 {
-        let total = sample.vram_total;
+        let total = sample.card_total();
         if total == 0 {
             return 4 * GIB;
         }
@@ -223,7 +268,7 @@ impl ImageBudget {
             (total / 2).max(4 * GIB)
         };
         let slack = 512 * MIB;
-        let other = sample.vram_used.saturating_sub(resident).saturating_sub(lent());
+        let other = total.saturating_sub(sample.card_left()).saturating_sub(resident).saturating_sub(lent());
         let room = total.saturating_sub(reserve(total)).saturating_sub(other).saturating_sub(slack);
         let debt = sample.reclaim();
         let tight = sample.vram_low() || debt != 0;
@@ -334,5 +379,62 @@ impl Load {
             deepest = deepest.max(before.min(after[i]) - open);
         }
         deepest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Steam Deck with a 4 GB carve-out, 3.6 GB of it used.
+    fn deck() -> BudgetSample {
+        BudgetSample {
+            vram_used: 3686 * MIB,
+            vram_total: 4 * GIB,
+            gtt_used: GIB,
+            gtt_total: 6 * GIB,
+            evicted_vram: 700 * MIB,
+            shared_room: None,
+        }
+    }
+
+    #[test]
+    fn a_nearly_full_carve_out_is_not_a_full_card_where_ram_is_shared() {
+        assert!(deck().vram_low() && deck().tight() && deck().reclaim() != 0);
+        let pooled = deck().pooled(5 * GIB);
+        assert!(!pooled.vram_low() && !pooled.tight());
+        assert_eq!(pooled.reclaim(), 0);
+        assert_eq!(pooled.card_free(u64::MAX), 410 * MIB + 5 * GIB - HOST_KEEPS);
+    }
+
+    #[test]
+    fn the_pool_is_bound_by_the_heap_the_gtt_and_the_free_ram() {
+        assert_eq!(deck().pooled(5 * GIB).card_free(GIB), GIB);
+        assert_eq!(deck().pooled(64 * GIB).card_free(u64::MAX), 410 * MIB + 5 * GIB);
+        let no_ram = deck().pooled(600 * MIB);
+        assert!(no_ram.tight() && no_ram.gtt_deficit() != 0 && no_ram.gtt_ease() == 0);
+        let gtt_full = BudgetSample { vram_used: 0, gtt_used: 6 * GIB - 100 * MIB, ..deck() }.pooled(8 * GIB);
+        assert_eq!(gtt_full.gtt_deficit(), 412 * MIB);
+    }
+
+    #[test]
+    fn images_keep_their_memory_past_the_carve_out() {
+        let resident = 3 * GIB;
+        let cap = |sample| {
+            let mut images = ImageBudget::default();
+            for _ in 0..8 {
+                images.update(Arc::new(sample), (resident, resident));
+            }
+            images.cap
+        };
+        assert!(cap(deck()) < resident);
+        assert!(cap(deck().pooled(5 * GIB)) >= resident);
+    }
+
+    #[test]
+    fn a_discrete_card_counts_only_its_own_memory() {
+        let card = BudgetSample { vram_used: 2 * GIB, vram_total: 8 * GIB, gtt_total: 16 * GIB, ..Default::default() };
+        assert_eq!(card.card_free(u64::MAX), 6 * GIB);
+        assert_eq!(card.card_total(), 8 * GIB);
     }
 }

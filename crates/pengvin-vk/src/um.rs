@@ -4079,6 +4079,23 @@ struct Picked {
     room: u64,
 }
 
+impl Picked {
+    /// Leaves only the moves that correctness asks for. On a card that shares the machine's RAM a page reads as
+    /// fast from either side, and the driver would make room in a full carve-out by evicting something else.
+    fn stay(&mut self) {
+        self.traded_down.clear();
+        self.traded_up.clear();
+        self.down.clear();
+        self.up.clear();
+        self.relief = 0;
+        self.left_out = false;
+        self.put_off = false;
+        self.deferred = 0;
+        self.waits = 0;
+        self.cold_waits = 0;
+    }
+}
+
 /// Each `(pool, page)` that a view under `[at, at + len)` shows, part of it or all.
 fn pages_under(views: &ViewMap, at: usize, len: usize, mut f: impl FnMut(u32, u32, u64, u64)) {
     for (lo, hi, id, offset) in views_over(views, at, at.saturating_add(len)) {
@@ -4738,6 +4755,9 @@ impl Um {
             _ => 0,
         };
         let mut picked = pick_moves(snapshot, &marks, tick, settled, reserve, held, urgent, ram_room, streamed);
+        if physical.shared_room.is_some() {
+            picked.stay();
+        }
         STREAMED_ROOM.store(picked.room, Ordering::Relaxed);
         if picked.deferred != 0 {
             pengvin_probe::tally!(

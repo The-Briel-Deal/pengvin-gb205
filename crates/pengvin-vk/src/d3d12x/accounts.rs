@@ -20,6 +20,9 @@ pub struct BudgetSample {
     pub gtt_used: u64,
     pub gtt_total: u64,
     pub evicted_vram: u64,
+    /// RAM the card may still take on top of its carve-out; only where it shares the machine's RAM and the
+    /// carve-out and the GTT count as one pool ([`crate::residency::SHARED_POOL`]).
+    pub shared_room: Option<u64>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -82,6 +85,7 @@ fn parse_fdinfo(texts: impl IntoIterator<Item = String>, pdev: &str) -> Process 
             && total > 0
         {
             p.device = Some(BudgetSample {
+                shared_room: None,
                 vram_used: used,
                 vram_total: total,
                 gtt_used: field("nouveau-gtt-used:").and_then(kib).unwrap_or(0),
@@ -268,6 +272,9 @@ fn capture(min_interval: Duration, measured: Option<(Instant, &Process)>) -> Arc
         return CACHED_BUDGET.load_full();
     };
     card.evicted_vram = process.evicted_vram.unwrap_or_else(|| cached_budget_sample().evicted_vram);
+    if crate::residency::pools_ram(ctx) && card.gtt_total != 0 {
+        card = card.pooled(pengvin_linux::mem::available() as u64);
+    }
     let sample = Arc::new(card);
     CACHED_BUDGET.store(sample.clone());
     sample
@@ -317,6 +324,7 @@ fn device(pdev: &str) -> Option<BudgetSample> {
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok()?.trim().parse::<u64>().ok();
     Some(BudgetSample {
         evicted_vram: 0,
+        shared_room: None,
         vram_used: read("mem_info_vram_used")?,
         vram_total: read("mem_info_vram_total")?,
         gtt_used: read("mem_info_gtt_used")?,
